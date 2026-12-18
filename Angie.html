@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>My Tulip</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <!-- Full-viewport canvas for the high-DPI ASCII bouquet and starry backdrop -->
+  <canvas id="scene"></canvas>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('scene');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      // Character ramps for painterly ASCII density
+      const RAMP_DENSE = ['.', ':', '-', '=', '+', '*', '^', '%', '#', '@'];
+      const RAMP_SOFT  = ['.', ':', '-', ';', '~', '+', '*'];
+      const RAMP_STEM  = ['|', '/', '\\', ':', '-', '+'];
+
+      // Seeded pseudo-random generator for consistent, organic composition
+      function createRNG(seed) {
+        let s = seed % 2147483647;
+        if (s <= 0) s += 2147483646;
+        return function () {
+          s = (s * 16807) % 2147483647;
+          return (s - 1) / 2147483646;
+        };
+      }
+
+      // Color helpers
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function clamp(v, min, max) {
+        return Math.max(min, Math.min(max, v));
+      }
+
+      function lerpRGB(c1, c2, t) {
+        t = clamp(t, 0, 1);
+        return [
+          Math.round(lerp(c1[0], c2[0], t)),
+          Math.round(lerp(c1[1], c2[1], t)),
+          Math.round(lerp(c1[2], c2[2], t))
+        ];
+      }
+
+      function rgbStr(rgb, alpha = 1) {
+        if (alpha >= 0.999) return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+        return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
+      }
+
+      // Rotate a 2D point around (0,0)
+      function rot(x, y, ang) {
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        return { x: x * c - y * s, y: x * s + y * c };
+      }
+
+      // Quadratic Bezier point
+      function quadBez(p0, p1, p2, t) {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x,
+          y: mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y
+        };
+      }
+
+      // --- Scene Geometry (in virtual coordinate space centered around 0,0) ---
+      // Bouquet spans roughly x: [-230, 230], y: [-310, 270]
+      let stars = [];
+      let particles = []; // Pre-built ASCII points belonging to the bouquet
+
+      function buildStars(rng) {
+        stars = [];
+        for (let i = 0; i < 150; i++) {
+          const isBlue = rng() < 0.35;
+          stars.push({
+            nx: rng(),
+            ny: rng(),
+            size: rng() < 0.2 ? 2.1 : 1.0 + rng() * 0.9,
+            speed: 0.004 + rng() * 0.012,
+            phase: rng() * Math.PI * 2,
+            twinkleSpeed: 0.6 + rng() * 1.6,
+            color: isBlue ? [165, 210, 255] : [255, 255, 255],
+            baseAlpha: 0.25 + rng() * 0.55
+          });
+        }
+      }
+
+      // Add a curved stem made of ASCII characters
+      function addStem(p0, p1, p2, thickness, colorBase, colorLight, zBase, swayWeight, rng) {
+        const steps = Math.floor(Math.hypot(p2.x - p0.x, p2.y - p0.y) * 0.65);
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const pt = quadBez(p0, p1, p2, t);
+          const eps = 0.01;
+          const ptNext = quadBez(p0, p1, p2, Math.min(1, t + eps));
+          const dx = ptNext.x - pt.x;
+          const dy = ptNext.y - pt.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = -dy / len;
+          const ny = dx / len;
+
+          const halfW = thickness * (0.85 + 0.3 * (1 - t));
+          for (let w = -halfW; w <= halfW; w += 2.6) {
+            const sideNorm = halfW > 0 ? w / halfW : 0;
+            const light = clamp(0.55 + sideNorm * -0.4 + (rng() - 0.5) * 0.2, 0, 1);
+            const col = lerpRGB(colorBase, colorLight, light);
+            const charIdx = Math.floor(clamp((1 - Math.abs(sideNorm)) * 0.7 + rng() * 0.4, 0, 0.99) * RAMP_STEM.length);
+            const angle = Math.atan2(dy, dx);
+            let ch = RAMP_STEM[charIdx];
+            if (Math.abs(sideNorm) < 0.35 && rng() > 0.35) {
+              ch = angle < -1.8 ? '\\' : angle > -1.34 ? '/' : '|';
+            }
+
+            particles.push({
+              x: pt.x + nx * w + (rng() - 0.5) * 0.8,
+              y: pt.y + ny * w + (rng() - 0.5) * 0.8,
+              z: zBase + (1 - Math.abs(sideNorm)) * 0.5,
+              ch,
+              col,
+              sway: swayWeight * t,
+              phase: rng() * Math.PI * 2,
+              glow: 0.15,
+              kind: 'stem'
+            });
+          }
+        }
+      }
+
+      // Add a broad curved tulip leaf
+      function addTulipLeaf(p0, p1, p2, maxWidth, zBase, swayWeight, darkCol, midCol, hiCol, rng) {
+        const steps = 68;
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const pt = quadBez(p0, p1, p2, t);
+          const eps = 0.01;
+          const ptNext = quadBez(p0, p1, p2, Math.min(1, t + eps));
+          const dx = ptNext.x - pt.x;
+          const dy = ptNext.y - pt.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = -dy / len;
+          const ny = dx / len;
+
+          // Broad blade tapering smoothly at tip and base
+          const widthProfile = Math.sin(Math.pow(t, 0.65) * Math.PI);
+          const halfW = maxWidth * widthProfile;
+          const cols = Math.max(1, Math.floor((halfW * 2) / 4.2));
+
+          for (let j = 0; j <= cols; j++) {
+            const u = cols === 0 ? 0 : (j / cols) * 2 - 1; // -1..1
+            const offset = u * halfW;
+            // Subtle concave curl shading across the blade
+            const rib = Math.abs(u);
+            const shade = clamp(0.25 + (1 - rib) * 0.55 + t * 0.25 + (rng() - 0.5) * 0.15, 0, 1);
+            const col = shade < 0.5
+              ? lerpRGB(darkCol, midCol, shade * 2)
+              : lerpRGB(midCol, hiCol, (shade - 0.5) * 2);
+
+            const rIdx = Math.floor(clamp(shade * 0.9 + rng() * 0.2, 0, 0.99) * RAMP_DENSE.length);
+            particles.push({
+              x: pt.x + nx * offset + (rng() - 0.5) * 1.1,
+              y: pt.y + ny * offset + (rng() - 0.5) * 1.1,
+              z: zBase + (1 - rib) * 1.5,
+              ch: RAMP_DENSE[rIdx],
+              col,
+              sway: swayWeight * t * t,
+              phase: rng() * Math.PI * 2,
+              glow: shade > 0.72 ? 0.35 : 0.1,
+              kind: 'leaf'
+            });
+          }
+        }
+      }
+
+      // Add a single 3D-shaded cup-shaped blue tulip head
+      function addBlueTulip(cx, cy, scale, tilt, zLayer, swayWeight, rng, paletteVariant) {
+        const palettes = [
+          // Deep royal -> cobalt -> cornflower -> sky -> icy blue
+          {
+            indigo: [12, 24, 92],
+            deep:   [22, 58, 175],
+            mid:    [48, 118, 232],
+            bright: [112, 185, 255],
+            ice:    [215, 242, 255]
+          },
+          // Slightly richer sapphire variant
+          {
+            indigo: [16, 20, 108],
+            deep:   [32, 62, 192],
+            mid:    [62, 128, 242],
+            bright: [128, 194, 255],
+            ice:    [225, 245, 255]
+          }
+        ];
+        const pal = palettes[paletteVariant % palettes.length];
+
+        // 5 layered petals: back-left, back-right, center, front-left, front-right
+        const petals = [
+          { offX: -14, offY: -6, w: 26, h: 66, angle: -0.22, zOff: -2.0, shadeBias: -0.18 },
+          { offX:  14, offY: -6, w: 26, h: 66, angle:  0.22, zOff: -2.0, shadeBias: -0.14 },
+          { offX:   0, offY: -4, w: 30, h: 74, angle:  0.00, zOff: -1.0, shadeBias:  0.08 },
+          { offX: -16, offY:  4, w: 27, h: 68, angle: -0.16, zOff:  1.2, shadeBias:  0.14 },
+          { offX:  16, offY:  4, w: 27, h: 68, angle:  0.16, zOff:  1.6, shadeBias:  0.20 }
+        ];
+
+        petals.forEach((p, pIdx) => {
+          const rows = 26;
+          for (let r = 0; r <= rows; r++) {
+            const v = r / rows; // 0 = base of cup, 1 = tip of petal
+            // Tulip petal silhouette: rounded bottom, full middle, gently pointed/curved top
+            const widthCurve = Math.sin(Math.pow(v, 0.72) * Math.PI) * (1.0 - 0.12 * v * v);
+            const halfW = p.w * widthCurve * scale;
+            const pyLocal = (-v * p.h + 22) * scale;
+
+            const stepX = 3.2 * Math.max(0.75, scale * 0.85);
+            const count = Math.max(1, Math.floor((halfW * 2) / stepX));
+
+            for (let c = 0; c <= count; c++) {
+              const u = count === 0 ? 0 : (c / count) * 2 - 1; // -1..1
+              const pxLocal = u * halfW;
+
+              // Curved inner petal coordinate
+              const localRot = rot(pxLocal, pyLocal - 12 * scale, p.angle);
+              const worldRot = rot(
+                localRot.x + p.offX * scale,
+                localRot.y + p.offY * scale,
+                tilt
+              );
+
+              // Realistic 3D cup lighting:
+              // Darker deep indigo near the inside base, brighter icy blue along outer upper rims
+              const rimBoost = Math.pow(Math.abs(u), 1.8) * 0.25 + Math.pow(v, 1.5) * 0.42;
+              const centerCup = (1 - Math.abs(u)) * 0.25 * (1 - v * 0.5);
+              const sideLight = -u * 0.12;
+              const lum = clamp(
+                0.28 + v * 0.34 + rimBoost * 0.55 - (pIdx < 2 ? 0.18 : 0) + p.shadeBias + sideLight + (rng() - 0.5) * 0.12,
+                0,
+                1
+              );
+
+              let col;
+              if (lum < 0.25) {
+                col = lerpRGB(pal.indigo, pal.deep, lum / 0.25);
+              } else if (lum < 0.55) {
+                col = lerpRGB(pal.deep, pal.mid, (lum - 0.25) / 0.30);
+              } else if (lum < 0.82) {
+                col = lerpRGB(pal.mid, pal.bright, (lum - 0.55) / 0.27);
+              } else {
+                col = lerpRGB(pal.bright, pal.ice, (lum - 0.82) / 0.18);
+              }
+
+              // Subtle dark edge shading for petal separation
+              if (v < 0.18 && pIdx >= 3) {
+                col = lerpRGB(pal.indigo, col, 0.45 + v * 2.5);
+              }
+
+              const chIdx = Math.floor(clamp(lum * 0.92 + rng() * 0.15, 0, 0.99) * RAMP_DENSE.length);
+              const ch = v > 0.9 && rng() > 0.45 ? '^' : RAMP_DENSE[chIdx];
+
+              particles.push({
+                x: cx + worldRot.x + (rng() - 0.5) * 0.9,
+                y: cy + worldRot.y + (rng() - 0.5) * 0.9,
+                z: zLayer + p.zOff + v * 0.4 - centerCup * 0.5,
+                ch,
+                col,
+                sway: swayWeight,
+                phase: rng() * Math.PI * 2,
+                glow: lum > 0.7 ? 0.75 : lum > 0.45 ? 0.35 : 0.12,
+                kind: 'tulip'
+              });
+            }
+          }
+        });
+      }
+
+      // Add a tall slender lavender sprig with vertical violet/lilac floret clusters
+      function addLavenderSprig(p0, p1, p2, spikeStartT, zBase, swayWeight, rng) {
+        const stemDark  = [68, 92, 82];
+        const stemLight = [126, 152, 136];
+        addStem(p0, p1, p2, 1.8, stemDark, stemLight, zBase - 0.2, swayWeight, rng);
+
+        // Lavender palette: deep violet -> soft purple -> lilac -> pale lavender
+        const palDeep  = [96, 48, 168];
+        const palMid   = [148, 92, 224];
+        const palLilac = [194, 152, 248];
+        const palPale  = [232, 212, 255];
+
+        const clusters = 11;
+        for (let i = 0; i < clusters; i++) {
+          const frac = i / (clusters - 1);
+          const t = lerp(spikeStartT, 1.0, frac);
+          const pt = quadBez(p0, p1, p2, t);
+          const eps = 0.01;
+          const ptNext = quadBez(p0, p1, p2, Math.min(1, t + eps));
+          const dx = ptNext.x - pt.x;
+          const dy = ptNext.y - pt.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = -dy / len;
+          const ny = dx / len;
+
+          // Taper floret cluster width toward the top
+          const radius = lerp(11.5, 4.2, frac) * (0.85 + rng() * 0.3);
+          const florets = Math.floor(lerp(14, 7, frac));
+
+          for (let f = 0; f < florets; f++) {
+            const ang = (f / florets) * Math.PI * 2 + rng() * 0.5;
+            const r = radius * (0.25 + rng() * 0.85);
+            const ox = nx * Math.cos(ang) * r + (dx / len) * Math.sin(ang) * r * 0.55;
+            const oy = ny * Math.cos(ang) * r + (dy / len) * Math.sin(ang) * r * 0.55;
+
+            const shade = clamp(0.25 + frac * 0.4 + Math.max(0, Math.sin(ang)) * 0.25 + (rng() - 0.5) * 0.2, 0, 1);
+            let col;
+            if (shade < 0.35) {
+              col = lerpRGB(palDeep, palMid, shade / 0.35);
+            } else if (shade < 0.72) {
+              col = lerpRGB(palMid, palLilac, (shade - 0.35) / 0.37);
+            } else {
+              col = lerpRGB(palLilac, palPale, (shade - 0.72) / 0.28);
+            }
+
+            const ch = RAMP_SOFT[Math.floor(clamp(shade * 0.85 + rng() * 0.25, 0, 0.99) * RAMP_SOFT.length)];
+            particles.push({
+              x: pt.x + ox,
+              y: pt.y + oy,
+              z: zBase + (rng() - 0.3) * 1.4,
+              ch,
+              col,
+              sway: swayWeight * t,
+              phase: rng() * Math.PI * 2,
+              glow: shade > 0.65 ? 0.6 : 0.28,
+              kind: 'lavender'
+            });
+          }
+        }
+      }
+
+      // Helper to fill a 4-point quad/polygon with shaded ASCII characters
+      function addQuadSheet(pBL, pBR, pTR, pTL, zLayer, swayBase, swayTop, opts, rng) {
+        const cols = opts.cols || 42;
+        const rows = opts.rows || 52;
+        const darkCol  = opts.darkCol;
+        const midCol   = opts.midCol;
+        const lightCol = opts.lightCol;
+        const edgeCol  = opts.edgeCol || lightCol;
+        const stepX    = opts.stepX || 1;
+        const stepY    = opts.stepY || 1;
+        const glowBase = opts.glowBase !== undefined ? opts.glowBase : 0.16;
+        const shadeFn  = opts.shadeFn;
+
+        for (let r = 0; r <= rows; r += stepY) {
+          const v = r / rows; // 0 = bottom, 1 = top
+          const lx = lerp(pBL.x, pTL.x, v);
+          const ly = lerp(pBL.y, pTL.y, v);
+          const rx = lerp(pBR.x, pTR.x, v);
+          const ry = lerp(pBR.y, pTR.y, v);
+
+          const rowCols = Math.max(2, Math.floor(cols * (0.45 + 0.55 * (Math.hypot(rx - lx, ry - ly) / 140))));
+          for (let c = 0; c <= rowCols; c += stepX) {
+            const u = c / rowCols; // 0 = left, 1 = right
+            const x = lerp(lx, rx, u);
+            const y = lerp(ly, ry, u);
+
+            // Detect crisp paper edges & folds
+            const nearLeft  = u < 0.04;
+            const nearRight = u > 0.96;
+            const nearTop   = v > 0.965;
+            const nearEdge  = nearLeft || nearRight || nearTop;
+
+            let shade = shadeFn ? shadeFn(u, v) : (0.35 + v * 0.4 + Math.sin(u * Math.PI) * 0.2);
+            shade = clamp(shade + (rng() - 0.5) * 0.08, 0, 1);
+
+            let col = shade < 0.5
+              ? lerpRGB(darkCol, midCol, shade * 2)
+              : lerpRGB(midCol, lightCol, (shade - 0.5) * 2);
+
+            let ch = RAMP_DENSE[Math.floor(clamp(shade * 0.85 + rng() * 0.18, 0, 0.99) * RAMP_DENSE.length)];
+            let glow = glowBase + (shade > 0.72 ? 0.22 : 0);
+
+            if (nearEdge) {
+              col = lerpRGB(col, edgeCol, 0.75);
+              if (nearTop) ch = rng() > 0.5 ? '_' : '-';
+              else if (nearLeft) ch = '/';
+              else if (nearRight) ch = '\\';
+              glow = Math.max(glow, 0.38);
+            } else if (opts.foldU !== undefined && Math.abs(u - opts.foldU) < 0.032) {
+              // Subtle vertical crease highlight along the paper fold
+              col = lerpRGB(col, edgeCol, 0.65);
+              ch = rng() > 0.45 ? '|' : ':';
+              glow = Math.max(glow, 0.34);
+            }
+
+            const sway = lerp(swayBase, swayTop, v);
+            particles.push({
+              x: x + (rng() - 0.5) * 0.7,
+              y: y + (rng() - 0.5) * 0.7,
+              z: zLayer + (nearEdge ? 0.15 : 0) + (opts.zSlope ? u * opts.zSlope : 0),
+              ch,
+              col,
+              sway,
+              phase: rng() * Math.PI * 2,
+              glow,
+              kind: 'wrapper'
+            });
+          }
+        }
+      }
+
+      // Add a florist-style Korean layered bouquet wrapper (back sheets, front flaps, skirt, satin bow)
+      function addBouquetWrapper(rng) {
+        // Warm ivory / dusty cream paper palette that makes blue tulips & lavender pop
+        const ivoryShadow = [78, 72, 66];
+        const ivoryDark   = [126, 118, 108];
+        const ivoryMid    = [182, 174, 162];
+        const ivoryLight  = [228, 222, 210];
+        const ivoryEdge   = [250, 246, 238];
+
+        // Soft silver-blue / lavender-gray satin ribbon palette
+        const ribShadow = [92, 108, 138];
+        const ribMid    = [156, 176, 214];
+        const ribLight  = [212, 226, 248];
+        const ribSheen  = [242, 248, 255];
+
+        // --- 1. BACK WRAPPER LAYER (tall flared sheets framing the flowers) ---
+        // Center tall sheet
+        addQuadSheet(
+          { x: -38, y: 175 }, { x: 38, y: 175 },
+          { x: 118, y: -275 }, { x: -118, y: -275 },
+          -14, 0.18, 0.62,
+          {
+            cols: 44, rows: 56,
+            darkCol: ivoryShadow, midCol: ivoryDark, lightCol: ivoryMid, edgeCol: ivoryLight,
+            foldU: 0.5, glowBase: 0.08,
+            shadeFn: (u, v) => 0.25 + v * 0.42 + (1 - Math.abs(u - 0.5) * 2) * 0.18
+          },
+          rng
+        );
+
+        // Back-left flared wing sheet
+        addQuadSheet(
+          { x: -46, y: 178 }, { x: 16, y: 175 },
+          { x: -58, y: -268 }, { x: -206, y: -175 },
+          -12, 0.18, 0.58,
+          {
+            cols: 36, rows: 50,
+            darkCol: ivoryShadow, midCol: ivoryMid, lightCol: ivoryLight, edgeCol: ivoryEdge,
+            foldU: 0.36, glowBase: 0.12,
+            shadeFn: (u, v) => 0.28 + (1 - u) * 0.35 + v * 0.28
+          },
+          rng
+        );
+
+        // Back-right flared wing sheet
+        addQuadSheet(
+          { x: -16, y: 175 }, { x: 46, y: 178 },
+          { x: 206, y: -175 }, { x: 58, y: -268 },
+          -12, 0.18, 0.58,
+          {
+            cols: 36, rows: 50,
+            darkCol: ivoryShadow, midCol: ivoryMid, lightCol: ivoryLight, edgeCol: ivoryEdge,
+            foldU: 0.64, glowBase: 0.12,
+            shadeFn: (u, v) => 0.28 + u * 0.35 + v * 0.28
+          },
+          rng
+        );
+
+        // Inner soft tissue peeking just behind the outer edges of the blooms
+        addQuadSheet(
+          { x: -34, y: 150 }, { x: 34, y: 150 },
+          { x: 145, y: -88 }, { x: -145, y: -88 },
+          -9.5, 0.16, 0.42,
+          {
+            cols: 38, rows: 32,
+            darkCol: [96, 98, 110], midCol: [148, 152, 168], lightCol: [204, 208, 224], edgeCol: [232, 236, 248],
+            glowBase: 0.10,
+            shadeFn: (u, v) => 0.32 + Math.sin(u * Math.PI * 3) * 0.14 + v * 0.32
+          },
+          rng
+        );
+
+        // --- 2. BOTTOM FLARED SKIRT (below the ribbon waist at y=168) ---
+        addQuadSheet(
+          { x: -64, y: 278 }, { x: 64, y: 278 },
+          { x: 26, y: 162 }, { x: -26, y: 162 },
+          14.5, 0.22, 0.12,
+          {
+            cols: 28, rows: 22,
+            darkCol: ivoryShadow, midCol: ivoryMid, lightCol: ivoryLight, edgeCol: ivoryEdge,
+            foldU: 0.5, glowBase: 0.14,
+            shadeFn: (u, v) => 0.22 + (1 - v) * 0.28 + Math.sin(u * Math.PI * 2.5) * 0.22 + 0.15
+          },
+          rng
+        );
+
+        // --- 3. FRONT OVERLAPPING CONE FLAPS ---
+        // Left overlapping angled flap
+        addQuadSheet(
+          { x: -26, y: 168 }, { x: 18, y: 168 },
+          { x: 22, y: 58 }, { x: -138, y: 22 },
+          15.5, 0.14, 0.36,
+          {
+            cols: 36, rows: 30,
+            darkCol: ivoryDark, midCol: ivoryMid, lightCol: ivoryLight, edgeCol: ivoryEdge,
+            foldU: 0.26, glowBase: 0.18,
+            shadeFn: (u, v) => 0.30 + (1 - u) * 0.22 + v * 0.36
+          },
+          rng
+        );
+
+        // Right overlapping angled flap (sits cleanly slightly in front of left flap)
+        addQuadSheet(
+          { x: -14, y: 168 }, { x: 28, y: 168 },
+          { x: 142, y: 18 }, { x: -18, y: 66 },
+          16.5, 0.14, 0.38,
+          {
+            cols: 36, rows: 30,
+            darkCol: ivoryDark, midCol: ivoryMid, lightCol: ivoryLight, edgeCol: ivoryEdge,
+            foldU: 0.72, glowBase: 0.20,
+            shadeFn: (u, v) => 0.34 + u * 0.24 + v * 0.36
+          },
+          rng
+        );
+
+        // Crisp diagonal crease highlight along the overlapping right flap seam
+        const seamPts = 26;
+        for (let i = 0; i <= seamPts; i++) {
+          const t = i / seamPts;
+          const x = lerp(-14, -18, t) + Math.sin(t * Math.PI) * 3;
+          const y = lerp(168, 66, t);
+          particles.push({
+            x, y, z: 17.2,
+            ch: t > 0.85 ? '-' : '/',
+            col: ivoryEdge,
+            sway: lerp(0.14, 0.38, t),
+            phase: rng() * Math.PI * 2,
+            glow: 0.45,
+            kind: 'wrapper'
+          });
+        }
+
+        // --- 4. SATIN RIBBON WAIST, BOW LOOPS, KNOT, & HANGING TAILS ---
+        // Waist band wrapped snugly at y=166
+        for (let x = -28; x <= 28; x += 2.6) {
+          for (let dy = -6; dy <= 6; dy += 2.8) {
+            const u = (x + 28) / 56;
+            const v = (dy + 6) / 12;
+            const sheen = Math.pow(Math.sin(u * Math.PI), 0.7) * (1 - Math.abs(v - 0.5) * 1.4);
+            const col = sheen > 0.65 ? lerpRGB(ribLight, ribSheen, (sheen - 0.65) / 0.35)
+              : sheen > 0.3 ? lerpRGB(ribMid, ribLight, (sheen - 0.3) / 0.35)
+              : lerpRGB(ribShadow, ribMid, sheen / 0.3);
+            particles.push({
+              x,
+              y: 166 + dy + Math.sin(u * Math.PI) * 2.5,
+              z: 18.0,
+              ch: Math.abs(dy) < 2 ? '=' : '-',
+              col,
+              sway: 0.14,
+              phase: rng() * Math.PI * 2,
+              glow: 0.35 + sheen * 0.35,
+              kind: 'ribbon'
+            });
+          }
+        }
+
+        // Bow loops (left & right teardrop satin loops)
+        [-1, 1].forEach(side => {
+          for (let r = 0; r <= 18; r++) {
+            const t = r / 18; // 0 = knot, 1 = outer tip of loop
+            const cx = side * (6 + t * 38);
+            const cy = 166 - t * 6 + Math.sin(t * Math.PI) * 3;
+            const halfH = Math.sin(Math.pow(t, 0.7) * Math.PI) * 14 + 3;
+            for (let oy = -halfH; oy <= halfH; oy += 2.8) {
+              const v = halfH > 0 ? oy / halfH : 0;
+              const sheen = clamp(0.45 + (1 - Math.abs(v)) * 0.35 + t * 0.25 + (rng() - 0.5) * 0.1, 0, 1);
+              const col = sheen > 0.68 ? lerpRGB(ribLight, ribSheen, (sheen - 0.68) / 0.32)
+                : sheen > 0.35 ? lerpRGB(ribMid, ribLight, (sheen - 0.35) / 0.33)
+                : lerpRGB(ribShadow, ribMid, sheen / 0.35);
+              particles.push({
+                x: cx,
+                y: cy + oy,
+                z: 18.5 + (1 - Math.abs(v)) * 0.4,
+                ch: Math.abs(v) > 0.72 ? (side * v < 0 ? '/' : '\\') : (sheen > 0.7 ? '*' : '+'),
+                col,
+                sway: 0.15 + t * 0.06,
+                phase: rng() * Math.PI * 2,
+                glow: 0.42 + sheen * 0.35,
+                kind: 'ribbon'
+              });
+            }
+          }
+        });
+
+        // Two softly curving hanging ribbon tails
+        const leftTail = { p0: { x: -4, y: 170 }, p1: { x: -24, y: 222 }, p2: { x: -42, y: 274 } };
+        const rightTail = { p0: { x: 4, y: 170 }, p1: { x: 26, y: 228 }, p2: { x: 48, y: 280 } };
+        [leftTail, rightTail].forEach((tail, idx) => {
+          const steps = 38;
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const pt = quadBez(tail.p0, tail.p1, tail.p2, t);
+            const ptNext = quadBez(tail.p0, tail.p1, tail.p2, Math.min(1, t + 0.02));
+            const dx = ptNext.x - pt.x;
+            const dy = ptNext.y - pt.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len;
+            const ny = dx / len;
+            const halfW = lerp(5.0, 7.2, t);
+
+            for (let w = -halfW; w <= halfW; w += 2.6) {
+              const sideNorm = halfW > 0 ? w / halfW : 0;
+              const sheen = clamp(0.35 + (1 - Math.abs(sideNorm)) * 0.45 + Math.sin(t * Math.PI * 2) * 0.15, 0, 1);
+              const col = sheen > 0.68 ? lerpRGB(ribLight, ribSheen, (sheen - 0.68) / 0.32)
+                : lerpRGB(ribMid, ribLight, sheen / 0.68);
+              particles.push({
+                x: pt.x + nx * w,
+                y: pt.y + ny * w,
+                z: 18.8 + (idx === 1 ? 0.2 : 0),
+                ch: Math.abs(sideNorm) > 0.72 ? (idx === 0 ? '/' : '\\') : '=',
+                col,
+                sway: lerp(0.14, 0.36, t),
+                phase: rng() * Math.PI * 2,
+                glow: 0.35 + sheen * 0.35,
+                kind: 'ribbon'
+              });
+            }
+          }
+        });
+
+        // Center ribbon knot
+        for (let kx = -8; kx <= 8; kx += 2.5) {
+          for (let ky = -7; ky <= 7; ky += 2.5) {
+            if (kx * kx / 64 + ky * ky / 49 <= 1.0) {
+              const sheen = clamp(1 - Math.hypot(kx / 8, ky / 7) * 0.75, 0, 1);
+              const col = lerpRGB(ribMid, ribSheen, sheen);
+              particles.push({
+                x: kx,
+                y: 167 + ky,
+                z: 19.6,
+                ch: sheen > 0.6 ? '@' : '#',
+                col,
+                sway: 0.14,
+                phase: rng() * Math.PI * 2,
+                glow: 0.55 + sheen * 0.3,
+                kind: 'ribbon'
+              });
+            }
+          }
+        }
+      }
+
+      function buildBouquet() {
+        particles = [];
+        const rng = createRNG(20261218);
+
+        // Converging base of the bouquet stems (tucked inside the wrapper waist)
+        const baseX = 0;
+        const baseY = 195;
+
+        // 0. Florist paper wrapper (back sheets, front cone flaps, skirt, and satin bow)
+        addBouquetWrapper(rng);
+
+        // 1. Background lavender sprigs framing the tulips
+        const lavenderDefs = [
+          { cp: [-75, 45],  tip: [-150, -185], start: 0.60, z: -6, sway: 1.0 },
+          { cp: [-52, 10],  tip: [-98,  -245], start: 0.62, z: -5, sway: 1.15 },
+          { cp: [-15, -10], tip: [-35,  -275], start: 0.64, z: -7, sway: 1.25 },
+          { cp: [ 18, -15], tip: [ 42,  -270], start: 0.63, z: -7, sway: 1.2 },
+          { cp: [ 58, 12],  tip: [ 106, -238], start: 0.60, z: -5, sway: 1.1 },
+          { cp: [ 80, 48],  tip: [ 152, -178], start: 0.60, z: -6, sway: 1.0 },
+          // Tucked mid-layer sprigs peeking between tulips
+          { cp: [-28, 30],  tip: [-62,  -155], start: 0.58, z:  4, sway: 0.85 },
+          { cp: [ 28, 35],  tip: [ 68,  -150], start: 0.58, z:  4, sway: 0.85 },
+          { cp: [  2, 40],  tip: [  8,  -192], start: 0.60, z:  2, sway: 0.9 }
+        ];
+
+        lavenderDefs.forEach(l => {
+          addLavenderSprig(
+            { x: baseX + (rng() - 0.5) * 14, y: baseY },
+            { x: l.cp[0], y: l.cp[1] },
+            { x: l.tip[0], y: l.tip[1] },
+            l.start,
+            l.z,
+            l.sway,
+            rng
+          );
+        });
+
+        // 2. Tulip definitions (8 layered blue tulips at varying angles & heights)
+        const tulips = [
+          // Back row
+          { x: -102, y: -115, scale: 0.88, tilt: -0.46, z: -2, cp: [-52, 60],  sway: 0.82, v: 1 },
+          { x:  104, y: -110, scale: 0.88, tilt:  0.44, z: -2, cp: [ 55, 65],  sway: 0.82, v: 0 },
+          { x:    2, y: -172, scale: 0.95, tilt:  0.03, z: -1, cp: [  2, 30],  sway: 0.95, v: 0 },
+          // Mid row
+          { x: -58,  y: -145, scale: 0.96, tilt: -0.24, z:  2, cp: [-28, 45],  sway: 0.88, v: 0 },
+          { x:  60,  y: -140, scale: 0.96, tilt:  0.22, z:  2, cp: [ 28, 48],  sway: 0.88, v: 1 },
+          // Front focal row
+          { x: -82,  y: -48,  scale: 0.94, tilt: -0.34, z:  6, cp: [-42, 95],  sway: 0.72, v: 0 },
+          { x:  84,  y: -42,  scale: 0.94, tilt:  0.34, z:  6, cp: [ 42, 98],  sway: 0.72, v: 1 },
+          { x:   0,  y: -78,  scale: 1.06, tilt: -0.02, z:  9, cp: [  0, 82],  sway: 0.78, v: 0 }
+        ];
+
+        const stemDark  = [24, 92, 46];
+        const stemLight = [72, 178, 96];
+
+        tulips.forEach(t => {
+          addStem(
+            { x: baseX + (rng() - 0.5) * 16, y: baseY },
+            { x: t.cp[0], y: t.cp[1] },
+            { x: t.x, y: t.y + 18 * t.scale },
+            3.6,
+            stemDark,
+            stemLight,
+            t.z - 0.8,
+            t.sway,
+            rng
+          );
+          addBlueTulip(t.x, t.y, t.scale, t.tilt, t.z, t.sway, rng, t.v);
+        });
+
+        // 3. Broad curved tulip leaves wrapping the stems
+        const leafDark = [18, 76, 38];
+        const leafMid  = [46, 146, 72];
+        const leafHi   = [120, 224, 142];
+
+        const leaves = [
+          { cp: [-90, 125], tip: [-158, 12],  w: 22, z: 5,  sway: 0.55 },
+          { cp: [-55, 115], tip: [-92,  -12], w: 20, z: 11, sway: 0.60 },
+          { cp: [-15, 125], tip: [-28,  10],  w: 19, z: 12, sway: 0.50 },
+          { cp: [ 18, 120], tip: [ 36,  8],   w: 20, z: 12, sway: 0.50 },
+          { cp: [ 58, 112], tip: [ 96,  -16], w: 21, z: 11, sway: 0.60 },
+          { cp: [ 95, 128], tip: [ 162, 16],  w: 22, z: 5,  sway: 0.55 }
+        ];
+
+        leaves.forEach(lf => {
+          addTulipLeaf(
+            { x: baseX + (rng() - 0.5) * 14, y: baseY },
+            { x: lf.cp[0], y: lf.cp[1] },
+            { x: lf.tip[0], y: lf.tip[1] },
+            lf.w,
+            lf.z,
+            lf.sway,
+            leafDark,
+            leafMid,
+            leafHi,
+            rng
+          );
+        });
+
+        // Depth-sort once so back stems/lavender naturally sit behind front tulips
+        particles.sort((a, b) => a.z - b.z);
+      }
+
+      // High-DPI resizing
+      let vw = 0, vh = 0, dpr = 1;
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        vw = window.innerWidth;
+        vh = window.innerHeight;
+        canvas.width = Math.floor(vw * dpr);
+        canvas.height = Math.floor(vh * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      window.addEventListener('resize', resize);
+      resize();
+      buildStars(createRNG(9091));
+      buildBouquet();
+
+      // Main animation loop
+      function render(now) {
+        const t = now * 0.001;
+
+        // Pure black background
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, vw, vh);
+
+        // 1. Subtle drifting/twinkling starry dust particles
+        for (let i = 0; i < stars.length; i++) {
+          const s = stars[i];
+          const px = s.nx * vw;
+          // Slow upward drift wrapping seamlessly
+          const py = ((s.ny - t * s.speed) % 1 + 1) % 1 * vh;
+          const twinkle = 0.55 + 0.45 * Math.sin(t * s.twinkleSpeed + s.phase);
+          const alpha = s.baseAlpha * twinkle;
+          ctx.fillStyle = rgbStr(s.color, alpha);
+          ctx.fillRect(px, py, s.size, s.size);
+        }
+
+        // 2. Responsive scale & centering for the ASCII bouquet
+        const scale = Math.min(vw / 490, vh / 680) * 0.94;
+        const originX = vw * 0.5;
+        const originY = vh * 0.51;
+        const fontSize = Math.max(7.2, Math.min(13.0, scale * 9.4));
+
+        ctx.font = `bold ${fontSize.toFixed(1)}px "Courier New", Courier, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        // Gentle global breeze oscillation
+        const breeze = Math.sin(t * 0.85) * 4.5 + Math.sin(t * 0.37) * 2.2;
+
+        // 3. Draw every ASCII character of the bouquet
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+
+          // Calm, organic swaying motion stronger near the flower tips
+          const localSway = Math.sin(t * 1.15 + p.phase) * 0.9;
+          const dx = (breeze + localSway) * p.sway;
+          const dy = Math.cos(t * 0.75 + p.phase) * 0.6 * p.sway;
+
+          const x = originX + (p.x + dx) * scale;
+          const y = originY + (p.y + dy) * scale;
+
+          // Subtle ambient shimmer on highlights
+          const shimmer = 0.86 + 0.14 * Math.sin(t * 1.9 + p.phase);
+          const r = Math.min(255, Math.round(p.col[0] * (0.94 + shimmer * 0.14)));
+          const g = Math.min(255, Math.round(p.col[1] * (0.94 + shimmer * 0.14)));
+          const b = Math.min(255, Math.round(p.col[2] * (0.94 + shimmer * 0.14)));
+
+          if (p.glow > 0.55) {
+            ctx.shadowColor = `rgb(${r},${g},${b})`;
+            ctx.shadowBlur = 7 * scale;
+          } else if (p.glow > 0.25) {
+            ctx.shadowColor = `rgb(${r},${g},${b})`;
+            ctx.shadowBlur = 3 * scale;
+          } else {
+            ctx.shadowBlur = 0;
+          }
+
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillText(p.ch, x, y);
+        }
+
+        ctx.shadowBlur = 0;
+        requestAnimationFrame(render);
+      }
+
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
